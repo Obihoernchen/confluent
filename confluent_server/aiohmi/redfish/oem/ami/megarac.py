@@ -27,7 +27,8 @@ class OEMHandler(generic.OEMHandler):
         self = await super().create(sysinfo, sysurl, webclient, cache,
                                          gpool)
         if sysurl is None:
-            systems, status = await webclient.grab_json_response_with_status('/redfish/v1/Systems')
+            systems, status = await generic.grab_cached_json(
+                webclient, cache, '/redfish/v1/Systems')
             if status == 200:
                 for system in systems.get('Members', []):
                     if system.get('@odata.id', '').endswith('/Self') or system.get('@odata.id', '').endswith('/System_0'):

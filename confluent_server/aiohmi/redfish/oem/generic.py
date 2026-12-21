@@ -50,6 +50,22 @@ _readingtypes = {
     'EnergyWh': 'Energy',
 }
 
+
+async def grab_cached_json(webclient, cache, url):
+    """Like grab_json_response_with_status, but reuse a recent answer.
+
+    Detecting the vendor and setting up its handler need the same few
+    documents several times over.
+    """
+    cachent = cache.get(url, None)
+    if cachent and cachent['vintage'] > os.times()[4] - 30:
+        return cachent['contents'], 200
+    rsp, status = await webclient.grab_json_response_with_status(url)
+    if status == 200:
+        cache[url] = {'contents': rsp, 'vintage': os.times()[4]}
+    return rsp, status
+
+
 def _maybe_transient(theexc):
     """Whether a request might succeed if it were simply asked again.
 
@@ -292,15 +308,17 @@ class OEMHandler(object):
         self._hwnamemap = {}
         self._rootinfo = rootinfo
         if not self._rootinfo:
-            self._rootinfo = await self.webclient.grab_json_response(
-                '/redfish/v1/')
+            rootinfo, status = await grab_cached_json(
+                webclient, cache, '/redfish/v1/')
+            if status == 200:
+                self._rootinfo = rootinfo
         self._varbmcurl = None
         self._varsysurl = sysurl        
         self._allsysurls = []
         if sysurl is None:  # generic means we need to gather all systems
             if 'Systems' in self._rootinfo:
                 systems = self._rootinfo['Systems']['@odata.id']
-                res = await self.webclient.grab_json_response_with_status(systems)
+                res = await grab_cached_json(self.webclient, self._urlcache, systems)
                 if res[1] == 200:
                     members = res[0]['Members']
                     for system in members:
@@ -317,7 +335,7 @@ class OEMHandler(object):
     async def get_default_mgrurl(self):
         if not self._varbmcurl and 'Managers' in self._rootinfo:
             bmcoll = self._rootinfo['Managers']['@odata.id']
-            res = await self.webclient.grab_json_response_with_status(bmcoll)
+            res = await grab_cached_json(self.webclient, self._urlcache, bmcoll)
             if res[1] == 401:
                 raise exc.PyghmiException('Access Denied')
             elif res[1] < 200 or res[1] >= 300:
@@ -330,7 +348,7 @@ class OEMHandler(object):
     async def get_default_sysurl(self):
         if not self._varsysurl and 'Systems' in self._rootinfo:
             systems = self._rootinfo['Systems']['@odata.id']
-            res = await self.webclient.grab_json_response_with_status(systems)
+            res = await grab_cached_json(self.webclient, self._urlcache, systems)
             if res[1] == 401:
                 raise exc.PyghmiException('Access Denied')
             elif res[1] < 200 or res[1] >= 300:
@@ -711,7 +729,9 @@ class OEMHandler(object):
         bmcurl = await fishclient.get_bmcurl()
         # ManagedBy is optional, and a system without it may still keep logs
         # under itself or its chassis, which the fallback below looks for
-        bmcinfo = await self._do_web_request(bmcurl) if bmcurl else {}
+        # The clock in it has to be current to correct the event times
+        bmcinfo = await self._do_web_request(
+            bmcurl, cache=False) if bmcurl else {}
         # A manager need not publish log services at all, and one that does not
         # is the clearest case of a platform keeping its event log elsewhere, so
         # carry on to the fallback below rather than answering with nothing

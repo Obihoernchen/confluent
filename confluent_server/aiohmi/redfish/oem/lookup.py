@@ -51,12 +51,12 @@ async def get_oem_handler(sysinfo, sysurl, webclient, cache, cmd, rootinfo={}):
     if rootinfo:
         managers = rootinfo.get('Managers', {}).get('@odata.id', None)
         if managers:
-            mgrcol, status = await webclient.grab_json_response_with_status(
-                managers)
+            mgrcol, status = await generic.grab_cached_json(
+                webclient, cache, managers)
             if status == 200:
                 for manager in mgrcol.get('Members', []):
-                    mgrinfo, status = await webclient.grab_json_response_with_status(
-                        manager['@odata.id'])
+                    mgrinfo, status = await generic.grab_cached_json(
+                        webclient, cache, manager['@odata.id'])
                     if status == 200:
                         bmcinfo = mgrinfo
                     break
