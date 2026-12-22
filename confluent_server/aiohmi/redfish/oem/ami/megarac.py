@@ -27,13 +27,14 @@ class OEMHandler(generic.OEMHandler):
         self = await super().create(sysinfo, sysurl, webclient, cache,
                                          gpool)
         if sysurl is None:
-            systems, status = await generic.grab_cached_json(
-                webclient, cache, '/redfish/v1/Systems')
-            if status == 200:
-                for system in systems.get('Members', []):
-                    if system.get('@odata.id', '').endswith('/Self') or system.get('@odata.id', '').endswith('/System_0'):
-                        sysurl = system['@odata.id']
-                        break
+            try:
+                systems = await self._do_web_request('/redfish/v1/Systems')
+            except pygexc.PyghmiException:
+                systems = {}
+            for system in systems.get('Members', []):
+                if system.get('@odata.id', '').endswith('/Self') or system.get('@odata.id', '').endswith('/System_0'):
+                    sysurl = system['@odata.id']
+                    break
             self._varsysurl = sysurl
         self._wc = None
         self.bmc = webclient.thehost

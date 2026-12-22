@@ -51,21 +51,6 @@ _readingtypes = {
 }
 
 
-async def grab_cached_json(webclient, cache, url):
-    """Like grab_json_response_with_status, but reuse a recent answer.
-
-    Detecting the vendor and setting up its handler need the same few
-    documents several times over.
-    """
-    cachent = cache.get(url, None)
-    if cachent and cachent['vintage'] > os.times()[4] - 30:
-        return cachent['contents'], 200
-    rsp, status = await webclient.grab_json_response_with_status(url)
-    if status == 200:
-        cache[url] = {'contents': rsp, 'vintage': os.times()[4]}
-    return rsp, status
-
-
 def _maybe_transient(theexc):
     """Whether a request might succeed if it were simply asked again.
 
@@ -285,6 +270,9 @@ class AttrDependencyHandler(object):
 class OEMHandler(object):
     hostnic = None
     usegenericsensors = True
+    username = None
+    password = None
+
     def _invalidate_url_cache(self, url):
         if url is None:
             return
@@ -308,22 +296,23 @@ class OEMHandler(object):
         self._hwnamemap = {}
         self._rootinfo = rootinfo
         if not self._rootinfo:
-            rootinfo, status = await grab_cached_json(
-                webclient, cache, '/redfish/v1/')
-            if status == 200:
-                self._rootinfo = rootinfo
+            try:
+                self._rootinfo = await self._do_web_request('/redfish/v1/')
+            except exc.PyghmiException:
+                pass  # ipmi uses the TSM handler even without redfish
         self._varbmcurl = None
         self._varsysurl = sysurl        
         self._allsysurls = []
         if sysurl is None:  # generic means we need to gather all systems
             if 'Systems' in self._rootinfo:
                 systems = self._rootinfo['Systems']['@odata.id']
-                res = await grab_cached_json(self.webclient, self._urlcache, systems)
-                if res[1] == 200:
-                    members = res[0]['Members']
-                    for system in members:
-                        if system['@odata.id'] != sysurl:
-                            self._allsysurls.append(system['@odata.id'])
+                try:
+                    members = (await self._do_web_request(systems))['Members']
+                except exc.PyghmiException:
+                    members = []
+                for system in members:
+                    if system['@odata.id'] != sysurl:
+                        self._allsysurls.append(system['@odata.id'])
         else:
             self._allsysurls = [sysurl]
         return self
@@ -335,12 +324,7 @@ class OEMHandler(object):
     async def get_default_mgrurl(self):
         if not self._varbmcurl and 'Managers' in self._rootinfo:
             bmcoll = self._rootinfo['Managers']['@odata.id']
-            res = await grab_cached_json(self.webclient, self._urlcache, bmcoll)
-            if res[1] == 401:
-                raise exc.PyghmiException('Access Denied')
-            elif res[1] < 200 or res[1] >= 300:
-                raise exc.PyghmiException(repr(res[0]))
-            bmcs = res[0]['Members']
+            bmcs = (await self._do_web_request(bmcoll))['Members']
             if len(bmcs) == 1:
                 self._varbmcurl = bmcs[0]['@odata.id']
         return self._varbmcurl
@@ -348,12 +332,7 @@ class OEMHandler(object):
     async def get_default_sysurl(self):
         if not self._varsysurl and 'Systems' in self._rootinfo:
             systems = self._rootinfo['Systems']['@odata.id']
-            res = await grab_cached_json(self.webclient, self._urlcache, systems)
-            if res[1] == 401:
-                raise exc.PyghmiException('Access Denied')
-            elif res[1] < 200 or res[1] >= 300:
-                raise exc.PyghmiException(repr(res[0]))
-            members = res[0]
+            members = await self._do_web_request(systems)
             systems = members['Members']
             if self._varsysurl:
                 for system in systems:
@@ -1971,13 +1950,16 @@ class OEMHandler(object):
         if etag:
             wc.stdheaders['If-Match'] = etag
         res = await wc.grab_json_response_with_status(url, payload, method=method)
-        if res[1] == 401 and 'X-Auth-Token' in self.webclient.stdheaders:
+        if (res[1] == 401 and self.username
+                and 'X-Auth-Token' in self.webclient.stdheaders):
             wc.set_basic_credentials(self.username, self.password)
             await self._get_session_token(wc)
             if etag:
                 wc.stdheaders['If-Match'] = etag
             res = await wc.grab_json_response_with_status(url, payload,
                                                     method=method)
+        if res[1] == 401:
+            raise exc.RedfishError('Access Denied', msgid='')
         if res[1] < 200 or res[1] >= 300:
             try:
                 info = json.loads(res[0])
@@ -1986,7 +1968,7 @@ class OEMHandler(object):
                         'error', {}).get('@Message.ExtendedInfo', {})]
                 errmsg = ','.join(errmsg)
                 raise exc.RedfishError(errmsg)
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, AttributeError, TypeError):
                 # Reached by an html 404 page, or anything else that is not
                 # the JSON error document. res[0] is bytes there, so building
                 # the message crashed and the caller saw that TypeError

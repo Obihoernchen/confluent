@@ -493,7 +493,9 @@ class Command(object):
             return {}
         try:
             return await self._do_web_request(self.sysurl)
-        except exc.RedfishError:
+        except exc.RedfishError as re:
+            if 'Access Denied' in str(re):
+                raise
             self.sysurl = None
             return {}
 
@@ -601,6 +603,8 @@ class Command(object):
                 if 'If-Match' in wc.stdheaders:
                     del wc.stdheaders['If-Match']
 
+        if res[1] == 401:
+            raise exc.RedfishError('Access Denied', msgid='')
         if res[1] < 200 or res[1] >= 300:
             try:
                 info = json.loads(res[0])
@@ -613,7 +617,7 @@ class Command(object):
                 errmsg = ','.join(errmsg)
                 msgid = ','.join(msgid)
                 raise exc.RedfishError(errmsg, msgid=msgid)
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, AttributeError, TypeError):
                 raise exc.PyghmiException(str(url) + ":" + str(res[0]))
         if payload is None and method is None:
             self._urlcache[url] = {'contents': res[0],
