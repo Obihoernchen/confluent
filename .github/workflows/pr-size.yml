@@ -1,0 +1,39 @@
+name: PR size
+
+on:
+  # Needed for a write token on pull requests from forks. Never check out or
+  # run code from the pull request here.
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Label PR size
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+          ADDED: ${{ github.event.pull_request.additions }}
+          DELETED: ${{ github.event.pull_request.deletions }}
+        run: |
+          n=$((ADDED + DELETED))
+          if   [ $n -lt 10 ];   then new=size:XS
+          elif [ $n -lt 30 ];   then new=size:S
+          elif [ $n -lt 100 ];  then new=size:M
+          elif [ $n -lt 500 ];  then new=size:L
+          elif [ $n -lt 1000 ]; then new=size:XL
+          else new=size:XXL; fi
+          echo "$n changed lines: $new"
+          for old in $(gh api "$LABELS" --jq '.[].name | select(startswith("size:"))'); do
+            [ "$old" = "$new" ] || gh api --silent -X DELETE "$LABELS/$old"
+          done
+          gh api --silent "$LABELS" -f "labels[]=$new"
