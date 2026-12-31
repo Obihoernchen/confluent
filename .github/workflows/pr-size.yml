@@ -32,7 +32,7 @@ jobs:
           elif [ $n -lt 500 ];  then new=size:L
           elif [ $n -lt 1000 ]; then new=size:XL
           else new=size:XXL; fi
-          echo "$n changed lines: $new"
+          echo "$n changed lines FROM PR COPY: $new"
           for old in $(gh api "$LABELS" --jq '.[].name | select(startswith("size:"))'); do
             [ "$old" = "$new" ] || gh api --silent -X DELETE "$LABELS/$old"
           done
